@@ -20,6 +20,7 @@ from fastapi.responses import StreamingResponse
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
 from app.services.borehole_record import BoreholeRecordService
+from app.services.sample_confirmation import SampleConfirmationService
 from app.services.survey_report import SurveyReportService
 from app.services.equipment_calib import EquipmentCalibService
 from app.services.quality_check import QualityCheckService
@@ -109,7 +110,8 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    action_payload = payload.model_dump(exclude_none=True)
+    entry, message = service.run_action(entry_id, payload.action.strip(), action_payload)
     return ActionResult(ok=entry is not None, message=message, entry=entry)
 
 
@@ -161,3 +163,35 @@ def quality_audit() -> dict[str, Any]:
     """全模块质量审计。"""
     service = QualityCheckService()
     return service.audit_all_modules()
+
+
+# ---- 土样确认溯源增强端点 ----
+
+@router.get("/confirmation/overview/{sample_id}")
+def confirmation_overview(sample_id: str) -> dict[str, Any]:
+    """确认工作台：合格报告、原报告→重做记录→复核结果链、该样品全部回执。"""
+    service = SampleConfirmationService()
+    return service.confirmation_overview(sample_id)
+
+
+@router.get("/confirmation/{entry_id}/reports")
+def confirmation_reports(entry_id: int) -> dict[str, Any]:
+    """打开正式回执当次实际消费的两份报告（含快照与现行报告链）。"""
+    service = SampleConfirmationService()
+    receipt = service.get_entry(entry_id)
+    if receipt is None:
+        raise HTTPException(status_code=404, detail=f"确认回执 {entry_id} 不存在或已归档")
+    snapshot = receipt.get("确认快照") or receipt.get("已消费报告") or []
+    lab_service = require_service("lab_test")
+    chains: dict[str, list[dict[str, Any]]] = {}
+    for item in snapshot:
+        origin = item.get("原报告编号") or item.get("报告编号")
+        chains[str(origin)] = lab_service.get_report_chain(str(origin))
+    return {
+        "回执编号": receipt.get("回执编号"),
+        "样品编号": receipt.get("样品编号"),
+        "status": receipt.get("status"),
+        "确认日期": receipt.get("确认日期"),
+        "consumed_snapshot": snapshot,
+        "current_report_chains": chains,
+    }

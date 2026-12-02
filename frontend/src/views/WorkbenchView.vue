@@ -71,9 +71,55 @@
             <span>样品: {{ test.sampleId }}</span>
             <span>项目: {{ test.project }}</span>
             <span v-if="test.result">结果: {{ test.result }}</span>
+            <span>原报告: {{ test.origin }}<template v-if="test.batch">（重做第{{ test.batch }}次）</template></span>
+            <span :class="test.issueState === '暂缓发放' ? 'hold-tag' : 'open-tag'">
+              发放状态: {{ test.issueState }}
+            </span>
+            <span v-if="test.review">复核: {{ test.review }}</span>
           </div>
         </div>
       </div>
+      <h4 class="chain-title">原报告 → 重做记录 → 复核结果</h4>
+      <div v-for="chain in reportChainData" :key="chain.origin" class="redo-chain">
+        <span class="chain-origin">{{ chain.origin }}</span>
+        <template v-for="(node, i) in chain.items" :key="node.code">
+          <span class="chain-node" :class="{ held: node.issueState === '暂缓发放' }">
+            {{ node.code }}（{{ node.result || '待录入' }} · {{ node.status }}）
+          </span>
+          <span v-if="i < chain.items.length - 1" class="chain-arrow">→</span>
+        </template>
+      </div>
+    </div>
+
+    <!-- 土样确认工作台 (sample_confirmation 专属) -->
+    <div v-if="meta.key === 'sample_confirmation'" class="dashboard-section confirm-board">
+      <h3>确认工作台 — 报告接件与凭据追踪</h3>
+      <div class="confirm-toolbar">
+        <label class="filter-item">
+          <span>样品编号</span>
+          <input v-model="boardSampleId" data-testid="confirm-sample-input" placeholder="如 S17" @keyup.enter="loadConfirmationBoard(boardSampleId)" />
+        </label>
+        <button class="btn primary" type="button" @click="loadConfirmationBoard(boardSampleId)">载入样品</button>
+      </div>
+      <template v-if="confirmationBoard">
+        <h4>可接件合格报告（每项一份，暂缓发放/待复核不可领取）</h4>
+        <div class="report-pool">
+          <span v-for="rep in confirmationBoard.eligible_reports" :key="rep.报告编号"
+                class="report-pill" :class="{ held: rep.报告发放状态 === '暂缓发放' }">
+            {{ rep.报告编号 }} · {{ rep.试验项目 }} · {{ rep.试验结果 }} · {{ rep.状态 }} · {{ rep.报告发放状态 }}
+          </span>
+        </div>
+        <h4>报告重做链</h4>
+        <div v-for="(items, origin) in confirmationBoard.report_chains" :key="origin" class="redo-chain">
+          <span class="chain-origin">{{ origin }}</span>
+          <template v-for="(node, i) in items" :key="node.试验编号">
+            <span class="chain-node" :class="{ held: node.报告发放状态 === '暂缓发放' }">
+              {{ node.试验编号 }}（{{ node.试验结果 || '待录入' }} · {{ node.status }}）
+            </span>
+            <span v-if="i < items.length - 1" class="chain-arrow">→</span>
+          </template>
+        </div>
+      </template>
     </div>
 
     <!-- 跨模块链路摘要面板 -->
@@ -119,7 +165,34 @@
             <span v-if="row.abnormal" class="abnormal-dot" title="异常标记">!</span>
           </td>
           <td class="row-actions">
+            <template v-if="meta.key === 'sample_confirmation'">
+              <button class="link" type="button" data-testid="action-receive"
+                      @click.stop="openReceive(row)">接件登记</button>
+              <button class="link" type="button"
+                      @click.stop="openReturn(row)">退回报告</button>
+              <button class="link" type="button"
+                      @click.stop="runAction('提交确认', row)">提交确认</button>
+              <button class="link" type="button" data-testid="open-receipt-reports"
+                      @click.stop="openReceiptReports(row)">回执溯源</button>
+            </template>
+            <template v-else-if="meta.key === 'lab_test'">
+              <button class="link" type="button"
+                      @click.stop="runAction('开始试验', row)">开始试验</button>
+              <button class="link" type="button" data-testid="open-result-entry"
+                      @click.stop="openResultEntry(row)">录入结果</button>
+              <button class="link" type="button"
+                      @click.stop="runAction('提交报告', row)">提交报告</button>
+              <button class="link" type="button"
+                      @click.stop="runAction('申请重做', row)">申请重做</button>
+              <button class="link" type="button"
+                      @click.stop="runAction('重做登记', row)">重做登记</button>
+              <button class="link" type="button"
+                      @click.stop="runAction('复核通过', row)">复核通过</button>
+              <button class="link" type="button"
+                      @click.stop="runAction('复核不通过', row)">复核不通过</button>
+            </template>
             <button
+              v-else
               v-for="action in meta.actions"
               :key="action"
               class="link"
@@ -158,7 +231,110 @@
             </span>
           </div>
         </div>
+        <div v-if="meta.key === 'sample_confirmation'" class="receipt-credentials">
+          <h4>本次实际消费的报告凭据</h4>
+          <table class="data-table inner-table">
+            <thead>
+              <tr><th>试验项目</th><th>报告编号</th><th>试验结果</th><th>版本/重做</th><th>领取时发放状态</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in heldReports(selectedRow)" :key="item.报告编号">
+                <td>{{ item.试验项目 }}</td>
+                <td>{{ item.报告编号 }}</td>
+                <td>{{ item.试验结果 }}</td>
+                <td>v{{ item.报告版本 }}<template v-if="item.重做批次"> / 第{{ item.重做批次 }}次重做</template></td>
+                <td>{{ item.领取时发放状态 }}</td>
+              </tr>
+              <tr v-if="!heldReports(selectedRow).length">
+                <td colspan="5" class="empty-state">尚未接件任何报告</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="selectedRow['待补项目']" class="hold-note">
+            待补项目：{{ selectedRow['待补项目'] }}（指向正在重做的试验，已接件报告无须重新提交）
+          </p>
+        </div>
         <button class="btn" type="button" @click="selectedRow = null; rowCrossChain = null">关闭</button>
+      </div>
+    </div>
+
+    <!-- 接件/退回弹窗：接件选择合格报告，退回选择已持有的凭据 -->
+    <div v-if="showReceive && receiveTarget" class="modal-backdrop" data-testid="receive-modal">
+      <div class="modal wide-modal">
+        <h3>{{ returnMode ? '退回报告' : '接件登记' }} — {{ receiveTarget['回执编号'] }}（样品 {{ receiveTarget['样品编号'] }}）</h3>
+        <p class="page-desc">
+          <template v-if="returnMode">勾选要退回的试验项目；未退回的报告（如压缩）继续保留，无须重新提交。</template>
+          <template v-else>仅可领取正常发放的合格报告；每个试验项目只能接一份；已被其他回执领取的报告不可借用。</template>
+        </p>
+        <div v-if="returnMode" class="receive-pool">
+          <label v-for="item in heldReports(receiveTarget)" :key="item.报告编号" class="receive-option">
+            <input type="checkbox" :value="item.报告编号" :checked="receiveCodes.includes(item.报告编号)"
+                   @change="toggleReceiveCode(item.报告编号)" />
+            <span>
+              <strong>{{ item.报告编号 }}</strong>
+              （{{ item.试验项目 }} · 结果 {{ item.试验结果 }} · v{{ item.报告版本 }}）
+            </span>
+          </label>
+          <p v-if="!heldReports(receiveTarget).length" class="empty-state">本回执当前没有已接件的报告</p>
+        </div>
+        <div v-else-if="confirmationBoard" class="receive-pool">
+          <label v-for="rep in confirmationBoard.eligible_reports" :key="rep.报告编号" class="receive-option">
+            <input type="checkbox" :value="rep.报告编号" :checked="receiveCodes.includes(rep.报告编号)"
+                   @change="toggleReceiveCode(rep.报告编号)" />
+            <span>
+              <strong>{{ rep.报告编号 }}</strong>
+              （{{ rep.试验项目 }} · 结果 {{ rep.试验结果 }} · {{ rep.状态 }} · {{ rep.报告发放状态 }}）
+            </span>
+          </label>
+          <p v-if="!confirmationBoard.eligible_reports.length" class="empty-state">
+            该样品当前没有可领取的合格报告（可能正在重做或待复核）
+          </p>
+        </div>
+        <p v-else class="page-desc">正在载入样品 {{ receiveTarget['样品编号'] }} 的报告清单…</p>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showReceive = false">取消</button>
+          <button class="btn primary" data-testid="submit-receive" type="button"
+                  :disabled="!receiveCodes.length" @click="submitReceive()">
+            {{ returnMode ? '确认退回' : '确认接件' }}（{{ receiveCodes.length }} 份）
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 回执溯源弹窗：打开当次使用的两份报告及现行重做链 -->
+    <div v-if="receiptReports" class="modal-backdrop" data-testid="receipt-reports-modal">
+      <div class="modal wide-modal">
+        <h3>回执溯源 — {{ receiptReports['回执编号'] }}</h3>
+        <p class="page-desc">
+          样品 {{ receiptReports['样品编号'] }} · 状态 {{ receiptReports.status }}
+          <template v-if="receiptReports['确认日期']"> · 确认日期 {{ receiptReports['确认日期'] }}</template>
+        </p>
+        <h4>当次实际消费的报告（冻结快照）</h4>
+        <table class="data-table inner-table">
+          <thead>
+            <tr><th>试验项目</th><th>报告编号</th><th>试验结果</th><th>原报告编号</th><th>复核结论</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in receiptReports.consumed_snapshot" :key="item.报告编号">
+              <td>{{ item.试验项目 }}</td>
+              <td>{{ item.报告编号 }}</td>
+              <td>{{ item.试验结果 }}</td>
+              <td>{{ item.原报告编号 }}</td>
+              <td>{{ item.复核结论 || '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <h4>现行报告链（原报告/重做/复核的最新状态）</h4>
+        <div v-for="(chain, origin) in receiptReports.current_report_chains" :key="origin" class="redo-chain">
+          <span class="chain-origin">{{ origin }}</span>
+          <template v-for="(node, i) in chain" :key="node.试验编号">
+            <span class="chain-node" :class="{ held: node.报告发放状态 === '暂缓发放' }">
+              {{ node.试验编号 }}（{{ node.试验结果 || '待录入' }} · {{ node.status }}）
+            </span>
+            <span v-if="i < chain.length - 1" class="chain-arrow">→</span>
+          </template>
+        </div>
+        <button class="btn" type="button" @click="receiptReports = null">关闭</button>
       </div>
     </div>
 
@@ -178,6 +354,37 @@
       </form>
     </div>
 
+    <!-- 室内试验：录入（重做）结果弹窗 -->
+    <div v-if="showResultEntry && resultTarget" class="modal-backdrop" data-testid="result-entry-modal">
+      <form class="modal" @submit.prevent="submitResultEntry">
+        <h3>录入试验结果 — {{ resultTarget['试验编号'] }}</h3>
+        <p class="page-desc">
+          样品 {{ resultTarget['样品编号'] }} · 项目 {{ resultTarget['试验项目'] }}
+          <template v-if="resultTarget['重做批次']"> · 重做第{{ resultTarget['重做批次'] }}次</template>
+        </p>
+        <label class="create-field">
+          <span>试验结果（如直剪 0.46）</span>
+          <input v-model="resultValues['试验结果']" data-testid="result-input" required />
+        </label>
+        <label class="create-field">
+          <span>试验日期</span>
+          <input v-model="resultValues['试验日期']" placeholder="2026-11-25" />
+        </label>
+        <label class="create-field">
+          <span>试验人</span>
+          <input v-model="resultValues['试验人']" />
+        </label>
+        <label class="create-field">
+          <span>备注说明</span>
+          <input v-model="resultValues['备注说明']" />
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showResultEntry = false">取消</button>
+          <button class="btn primary" data-testid="submit-result" type="submit">保存结果</button>
+        </div>
+      </form>
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -186,7 +393,7 @@
 </template>
 
 <script setup lang="ts">
-import { toRef } from 'vue'
+import { onMounted, ref, toRef } from 'vue'
 import { useWorkbench } from '@/composables/useWorkbench'
 
 const props = defineProps<{ moduleKey: string }>()
@@ -197,10 +404,24 @@ const {
   showCreate, creating, createValues, showCrossFeatures,
   crossSummary, selectedRow, rowCrossChain,
   stats, statusSummary, boreholeProgress, stratumVisualData,
-  testLinkageData, statusBadge,
+  testLinkageData, reportChainData, confirmationBoard, receiptReports,
+  receiveCodes, showReceive, receiveTarget,
+  showResultEntry, resultTarget, resultValues, returnMode,
+  statusBadge,
   resetFilters, exportRows, openCreate, submitCreate,
-  runAction, loadCrossSummary, rowClick,
+  runAction, loadCrossSummary, rowClick, reload,
+  loadConfirmationBoard, openReceiptReports, openReceive, openReturn,
+  toggleReceiveCode, submitReceive, heldReports,
+  openResultEntry, submitResultEntry,
 } = useWorkbench(moduleKeyRef)
+
+const boardSampleId = ref('S17')
+
+onMounted(() => {
+  if (props.moduleKey === 'sample_confirmation') {
+    void loadConfirmationBoard(boardSampleId.value)
+  }
+})
 </script>
 
 <style scoped>
@@ -260,4 +481,29 @@ const {
 .badge-active { color: #1e40af; font-weight: 600; }
 .badge-progress { color: #047857; font-weight: 600; }
 .badge-done { color: #6b7280; }
+
+/* 报告重做链与确认凭据 */
+.chain-title { margin: 12px 0 6px; font-size: 13px; color: #374151; }
+.redo-chain { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 0; border-bottom: 1px dashed #e5e7eb; }
+.chain-origin { font-weight: 700; font-size: 12px; color: #0f172a; min-width: 110px; }
+.chain-node { font-size: 12px; padding: 3px 8px; background: #dcfce7; border-radius: 12px; color: #166534; }
+.chain-node.held { background: #fef3c7; color: #92400e; }
+.chain-arrow { color: #94a3b8; font-size: 12px; }
+.hold-tag { color: #b45309; font-weight: 600; }
+.open-tag { color: #166534; }
+
+.confirm-board { background: #fffbeb; border-color: #fde68a; }
+.confirm-toolbar { display: flex; gap: 10px; align-items: flex-end; margin-bottom: 10px; }
+.report-pool { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+.report-pill { font-size: 12px; padding: 4px 10px; border-radius: 12px; background: #dbeafe; color: #1e40af; }
+.report-pill.held { background: #fef3c7; color: #92400e; }
+
+.receive-pool { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.receive-option { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid #e5e7eb; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.receive-option:hover { background: #f0fdf4; }
+
+.receipt-credentials { margin: 12px 0; }
+.inner-table { margin: 8px 0; }
+.inner-table th, .inner-table td { font-size: 12px; padding: 6px 8px; }
+.hold-note { color: #b45309; font-size: 13px; font-weight: 600; }
 </style>

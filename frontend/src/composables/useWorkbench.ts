@@ -8,8 +8,10 @@ import {
   runAction as applyAction,
   fetchCrossSummary,
   fetchCrossChain,
+  fetchConfirmationOverview,
+  fetchConfirmationReports,
 } from '@/api/backend-service'
-import type { EntryRow } from '@/data/types'
+import type { ConsumedReport, EntryRow } from '@/data/types'
 
 export function useWorkbench(moduleKey: Ref<string>) {
   const meta = moduleMeta(moduleKey.value)
@@ -25,7 +27,8 @@ export function useWorkbench(moduleKey: Ref<string>) {
   const showCrossFeatures = computed(() =>
     ['borehole_record', 'stratum_layer', 'soil_sample', 'lab_test',
      'in_situ_test', 'bearing_capacity', 'survey_report', 'project_register',
-     'profile_section', 'parameter_stat', 'quality_check', 'data_archive']
+     'profile_section', 'parameter_stat', 'quality_check', 'data_archive',
+     'sample_confirmation']
      .includes(meta.key),
   )
 
@@ -33,17 +36,36 @@ export function useWorkbench(moduleKey: Ref<string>) {
   const selectedRow = ref<EntryRow | null>(null)
   const rowCrossChain = ref<any>(null)
 
-  const stats = computed(() => [
-    { label: meta.metrics[0], value: total.value },
-    { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
-    {
-      label: meta.metrics[2],
-      value: rows.value.filter(
-        (row) => row.status === (meta.statuses.includes('已确认')
-          ? '已确认' : meta.statuses[meta.statuses.length - 1])
-      ).length,
-    },
-  ])
+  const stats = computed(() => {
+    if (meta.key === 'sample_confirmation') {
+      return [
+        { label: meta.metrics[0], value: total.value },
+        { label: meta.metrics[1], value: rows.value.filter((row) => row.status === '项目暂挂').length },
+        { label: meta.metrics[2], value: rows.value.filter((row) => row.status === '已确认').length },
+      ]
+    }
+    if (meta.key === 'lab_test') {
+      return [
+        { label: meta.metrics[0], value: total.value },
+        {
+          label: meta.metrics[1],
+          value: rows.value.filter((row) => ['已报告', '已复核'].includes(String(row.status))).length,
+        },
+        { label: meta.metrics[2], value: rows.value.filter((row) => row.status === '待复核').length },
+      ]
+    }
+    return [
+      { label: meta.metrics[0], value: total.value },
+      { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
+      {
+        label: meta.metrics[2],
+        value: rows.value.filter(
+          (row) => row.status === (meta.statuses.includes('已确认')
+            ? '已确认' : meta.statuses[meta.statuses.length - 1])
+        ).length,
+      },
+    ]
+  })
 
   const statusSummary = computed(() =>
     meta.statuses.map((status) => ({
@@ -91,12 +113,72 @@ export function useWorkbench(moduleKey: Ref<string>) {
       project: String(row['试验项目'] || ''),
       result: String(row['试验结果'] || ''),
       status: String(row.status || ''),
+      origin: String(row['原报告编号'] || row['试验编号'] || ''),
+      batch: Number(row['重做批次'] || 0),
+      issueState: String(row['报告发放状态'] || '正常发放'),
+      review: String(row['复核结论'] || ''),
       statusClass:
-        String(row.status) === '已报告'
+        String(row.status) === '已报告' || String(row.status) === '已复核'
           ? 'done'
-          : String(row.status) === '试验中'
+          : String(row.status) === '待复核' || String(row.status) === '重做中'
             ? 'in-progress'
             : 'pending',
+    }))
+  })
+
+  // 土样确认：报告重做链（原报告 → 重做记录 → 复核结果）与回执凭据
+  const confirmationBoard = ref<any>(null)
+  const receiptReports = ref<any>(null)
+  const receiveCodes = ref<string[]>([])
+  const showReceive = ref(false)
+  const receiveTarget = ref<EntryRow | null>(null)
+
+  // 室内试验：录入（重做）结果
+  const showResultEntry = ref(false)
+  const resultTarget = ref<EntryRow | null>(null)
+  const resultValues = ref<Record<string, string>>({ 试验结果: '', 试验日期: '', 试验人: '', 备注说明: '' })
+  const returnMode = ref(false)
+
+  function openResultEntry(row: EntryRow) {
+    resultTarget.value = row
+    resultValues.value = {
+      试验结果: String(row['试验结果'] || ''),
+      试验日期: String(row['试验日期'] || ''),
+      试验人: String(row['试验人'] || ''),
+      备注说明: String(row['备注说明'] || ''),
+    }
+    showResultEntry.value = true
+  }
+
+  async function submitResultEntry() {
+    if (!resultTarget.value) return
+    const row = resultTarget.value
+    await runAction('录入结果', row, { values: resultValues.value })
+    showResultEntry.value = false
+    resultTarget.value = null
+  }
+
+  const reportChainData = computed(() => {
+    if (meta.key !== 'lab_test') return []
+    const chains = new Map<string, any[]>()
+    for (const row of rows.value) {
+      const key = String(row['原报告编号'] || row['试验编号'] || '')
+      const list = chains.get(key) ?? []
+      list.push({
+        code: String(row['试验编号'] || ''),
+        project: String(row['试验项目'] || ''),
+        result: String(row['试验结果'] || ''),
+        status: String(row.status || ''),
+        version: Number(row['报告版本'] || 1),
+        batch: Number(row['重做批次'] || 0),
+        issueState: String(row['报告发放状态'] || '正常发放'),
+        review: String(row['复核结论'] || ''),
+      })
+      chains.set(key, list)
+    }
+    return Array.from(chains, ([origin, items]) => ({
+      origin,
+      items: items.sort((a, b) => a.version - b.version),
     }))
   })
 
@@ -104,8 +186,10 @@ export function useWorkbench(moduleKey: Ref<string>) {
     const map: Record<string, string> = {
       '待立项': 'badge-pending', '已立项': 'badge-active', '勘察中': 'badge-progress', '已结题': 'badge-done',
       '待开孔': 'badge-pending', '钻进中': 'badge-progress', '已终孔': 'badge-active', '已封孔': 'badge-done',
-      '已报告': 'badge-done', '已通过': 'badge-done', '已发布': 'badge-done',
+      '已报告': 'badge-done', '已复核': 'badge-done', '已通过': 'badge-done', '已发布': 'badge-done',
       '已归档': 'badge-done', '已备份': 'badge-done',
+      '待复核': 'badge-progress', '重做中': 'badge-progress',
+      '待接件': 'badge-pending', '接件中': 'badge-active', '项目暂挂': 'badge-pending', '已确认': 'badge-done',
     }
     return map[status] || ''
   }
@@ -145,15 +229,82 @@ export function useWorkbench(moduleKey: Ref<string>) {
     }
   }
 
-  async function runAction(action: string, row: EntryRow) {
+  async function runAction(
+    action: string,
+    row: EntryRow,
+    extra?: { reports?: string[]; values?: Record<string, string> },
+  ) {
     errorMessage.value = ''
     try {
-      const result = await applyAction(meta.key, Number(row.id), action)
+      const result = await applyAction(meta.key, Number(row.id), action, extra)
       if (!result.ok) throw new Error(result.message)
       await reload()
     } catch (error) {
       errorMessage.value = error instanceof Error ? error.message : '操作失败'
     }
+  }
+
+  // ---- 土样确认工作台 ----
+
+  async function loadConfirmationBoard(sampleId: string) {
+    errorMessage.value = ''
+    try {
+      confirmationBoard.value = await fetchConfirmationOverview(sampleId)
+    } catch (error) {
+      confirmationBoard.value = null
+      errorMessage.value = error instanceof Error ? error.message : '确认工作台加载失败'
+    }
+  }
+
+  async function openReceiptReports(row: EntryRow) {
+    errorMessage.value = ''
+    try {
+      receiptReports.value = await fetchConfirmationReports(Number(row.id))
+    } catch (error) {
+      errorMessage.value = error instanceof Error ? error.message : '回执报告打开失败'
+    }
+  }
+
+  async function openReceive(row: EntryRow) {
+    receiveTarget.value = row
+    receiveCodes.value = []
+    returnMode.value = false
+    showReceive.value = true
+    await loadConfirmationBoard(String(row['样品编号'] || ''))
+  }
+
+  async function openReturn(row: EntryRow) {
+    receiveTarget.value = row
+    receiveCodes.value = []
+    returnMode.value = true
+    showReceive.value = true
+    await loadConfirmationBoard(String(row['样品编号'] || ''))
+  }
+
+  function toggleReceiveCode(code: string) {
+    if (receiveCodes.value.includes(code)) {
+      receiveCodes.value = receiveCodes.value.filter((item) => item !== code)
+    } else {
+      receiveCodes.value = [...receiveCodes.value, code]
+    }
+  }
+
+  async function submitReceive(action?: string) {
+    if (!receiveTarget.value) return
+    const row = receiveTarget.value
+    const finalAction = action || (returnMode.value ? '退回报告' : '接件登记')
+    await runAction(finalAction, row, { reports: receiveCodes.value })
+    showReceive.value = false
+    receiveTarget.value = null
+    returnMode.value = false
+    if (meta.key === 'sample_confirmation') {
+      const sampleId = String(row['样品编号'] || '')
+      if (sampleId) await loadConfirmationBoard(sampleId)
+    }
+  }
+
+  function heldReports(row: EntryRow): ConsumedReport[] {
+    return (row['已消费报告'] as unknown as ConsumedReport[]) || []
   }
 
   async function loadCrossSummary() {
@@ -218,6 +369,16 @@ export function useWorkbench(moduleKey: Ref<string>) {
     boreholeProgress,
     stratumVisualData,
     testLinkageData,
+    reportChainData,
+    confirmationBoard,
+    receiptReports,
+    receiveCodes,
+    showReceive,
+    receiveTarget,
+    showResultEntry,
+    resultTarget,
+    resultValues,
+    returnMode,
     statusBadge,
     resetFilters,
     exportRows,
@@ -227,5 +388,14 @@ export function useWorkbench(moduleKey: Ref<string>) {
     loadCrossSummary,
     rowClick,
     reload,
+    loadConfirmationBoard,
+    openReceiptReports,
+    openReceive,
+    openReturn,
+    toggleReceiveCode,
+    submitReceive,
+    heldReports,
+    openResultEntry,
+    submitResultEntry,
   }
 }

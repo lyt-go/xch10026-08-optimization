@@ -32,16 +32,32 @@ class Store:
 
     @contextmanager
     def edit(self, module):
-        with closing(self.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            records = self.read(db, module)
-            token = self.active.set((db, module, records))
+        active = self.active.get()
+        if active is not None:
+            # 可重入：同请求内嵌套 edit 复用外层事务。
+            # 外层事务为每个被触碰的模块缓存一份记录列表，
+            # 跨模块写入（如确认回执级联更新土样状态）直接改同一份列表，
+            # 最终由最外层事务统一持久化，避免 SQLite 写锁互斥。
+            db, outer_module, cache = active
+            if module not in cache:
+                cache[module] = self.read(db, module)
+            token = self.active.set((db, outer_module, cache))
             try:
                 yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
+            finally:
+                self.active.reset(token)
+            return
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            cache = {module: self.read(db, module)}
+            token = self.active.set((db, module, cache))
+            try:
+                yield
+                for name, records in cache.items():
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(records, ensure_ascii=False), name),
+                    )
             finally:
                 self.active.reset(token)
 
@@ -55,11 +71,29 @@ class Store:
     def module_names(self):
         return sorted(SEED_ROWS)
 
+    def reset_to_seed(self):
+        """清空全部模块并重新写入示例数据（供测试与演示重置使用）。"""
+        with closing(self.connect()) as db, db:
+            db.execute("DELETE FROM modules")
+            db.executemany(
+                "INSERT INTO modules VALUES (?,?)",
+                [
+                    (name, json.dumps(rows, ensure_ascii=False))
+                    for name, rows in SEED_ROWS.items()
+                ],
+            )
+
     def rows(self, module):
         active = self.active.get()
         if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+            db, current, cache = active
+            if module in cache:
+                return cache[module]
+            if module == current:
+                return cache[current]
+            records = self.read(db, module)
+            cache[module] = records
+            return records
         with closing(self.connect()) as db:
             return self.read(db, module)
 

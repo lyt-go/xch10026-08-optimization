@@ -38,11 +38,26 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  extra?: { reports?: string[]; values?: Record<string, string> },
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, ...(extra ?? {}) }),
   })
+  return await response.json()
+}
+
+// ---- 土样确认溯源 API ----
+
+export async function fetchConfirmationOverview(sampleId: string): Promise<any> {
+  const response = await request(`/api/confirmation/overview/${encodeURIComponent(sampleId)}`)
+  if (!response.ok) throw new Error('确认工作台数据读取失败')
+  return await response.json()
+}
+
+export async function fetchConfirmationReports(entryId: number): Promise<any> {
+  const response = await request(`/api/confirmation/${entryId}/reports`)
+  if (!response.ok) throw new Error('回执报告溯源读取失败')
   return await response.json()
 }
 

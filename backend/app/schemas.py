@@ -29,3 +29,7 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    # 确认回执「接件登记」时实际领取的试验报告编号列表
+    reports: list[str] | None = None
+    # 动作同时写入的业务字段（如室内试验录入重做结果 0.46）
+    values: dict[str, Any] | None = None

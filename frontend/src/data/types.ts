@@ -31,6 +31,19 @@ export type PageResult = {
 export type ActionResult = {
   ok: boolean
   message: string
+  entry?: EntryRow | null
+}
+
+export type ConsumedReport = {
+  报告编号: string
+  原报告编号: string
+  试验项目: string
+  试验结果: string
+  报告版本: number
+  重做批次: number
+  领取时状态: string
+  领取时发放状态: string
+  复核结论: string
 }
 
 export type OverviewResult = {

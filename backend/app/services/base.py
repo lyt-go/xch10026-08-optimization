@@ -201,10 +201,22 @@ class BaseModuleService:
         entry["status"] = self.STATUS_ORDER[0]
         entry["pending"] = True
         entry["abnormal"] = False
+        self._post_create(entry, values)
         rows.append(entry)
         return entry, []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def _post_create(
+        self, entry: dict[str, Any], values: dict[str, Any]
+    ) -> None:
+        """登记后的模块专属字段补全，子类按需覆盖。"""
+        return None
+
+    def run_action(
+        self,
+        entry_id: int,
+        action: str,
+        payload: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
         with store.edit(self.MODULE):
             return self._run_action(entry_id, action)
 
